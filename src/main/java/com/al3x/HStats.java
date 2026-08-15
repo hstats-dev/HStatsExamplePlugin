@@ -19,7 +19,10 @@ import com.hypixel.hytale.server.core.universe.Universe;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.*;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -34,6 +37,10 @@ public class HStats {
 
     private final String URL_BASE = "https://api.hstats.dev/api/";
     private final boolean DEBUG = false; // This is for development purposes only
+
+    /** Fail fast so a dead API cannot stall plugin load / the server thread. */
+    private static final int CONNECT_TIMEOUT_MS = 5_000;
+    private static final int READ_TIMEOUT_MS = 5_000;
 
     private final String modUUID;
     private final String modVersion;
@@ -56,9 +63,9 @@ public class HStats {
             return; // Metrics disabled by server owner
         }
 
-        logMetrics();
-        addModToServer();
-        HytaleServer.SCHEDULED_EXECUTOR.scheduleAtFixedRate(this::logMetrics, 5, 5, TimeUnit.MINUTES);
+        // Never block plugin setup / the server thread on HTTP.
+        HytaleServer.SCHEDULED_EXECUTOR.execute(this::addModToServer);
+        HytaleServer.SCHEDULED_EXECUTOR.scheduleAtFixedRate(this::logMetrics, 0, 5, TimeUnit.MINUTES);
     }
 
     public HStats(String modUUID) {
@@ -112,12 +119,15 @@ public class HStats {
     }
 
     private void sendRequest(String urlString, Map<String, String> arguments) {
+        HttpURLConnection http = null;
         try {
             URL url = URI.create(urlString).toURL();
-            HttpURLConnection http = (HttpURLConnection) url.openConnection();
+            http = (HttpURLConnection) url.openConnection();
 
             http.setRequestMethod("POST");
             http.setDoOutput(true);
+            http.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            http.setReadTimeout(READ_TIMEOUT_MS);
             http.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
 
             StringJoiner sj = new StringJoiner("&");
@@ -140,15 +150,22 @@ public class HStats {
 
             if (DEBUG)
                 System.out.println("Metrics POST -> " + code + " " + body);
-
-            http.disconnect();
         } catch (Exception e) {
-            // pass
+            if (DEBUG)
+                System.out.println("[HStats] Metrics request failed: " + e.getMessage());
+        } finally {
+            if (http != null) {
+                http.disconnect();
+            }
         }
     }
 
     private int getOnlinePlayerCount() {
-        return Universe.get().getPlayerCount();
+        try {
+            Universe universe = Universe.get();
+            return universe != null ? universe.getPlayerCount() : 0;
+        } catch (Exception e) {
+            return 0;
+        }
     }
-
 }
